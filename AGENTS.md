@@ -118,8 +118,16 @@ If you only need one part of that checklist, you can run the sub-commands
 directly.
 
 The local source of truth for the MELPA recipe is `eglot-python-preset.recipe`
-at the repository root. The local install check and Melpazoid workflow both read
-from that file.
+at the repository root. The local install check and CI workflow both read from
+that file.
+
+To run Melpazoid's Elisp checks natively without Docker (byte-compile,
+package-lint, checkdoc, check-declare, forward-declarations, and miscellaneous
+lints), run:
+
+```sh
+bun run check:melpazoid
+```
 
 `bun run check:melpa:install` performs a local `package-build` build/install
 using a temporary snapshot repository outside the working tree. Keep that temp

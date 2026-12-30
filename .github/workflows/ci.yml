@@ -1,0 +1,113 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  lint-and-package:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - name: Set up Emacs
+        uses: purcell/setup-emacs@master
+        with:
+          version: "31.1"
+      - name: Verify Emacs
+        run: emacs --version
+      - name: Cache ELPA lint packages
+        uses: actions/cache@v4
+        with:
+          path: tmp/package-lint-elpa
+          key: elpa-${{ runner.arch }}-emacs-31.1-v1
+      - name: Fetch pinned MELPA tooling
+        run: |
+          mkdir -p "$RUNNER_TEMP/melpa/package-build" "$RUNNER_TEMP/melpazoid"
+          git -C "$RUNNER_TEMP/melpa/package-build" init -q
+          git -C "$RUNNER_TEMP/melpa/package-build" fetch -q --depth=1 \
+            https://github.com/melpa/package-build.git \
+            b83594479a4e805d80986a277aa38e96fe058a1c
+          git -C "$RUNNER_TEMP/melpa/package-build" checkout -q FETCH_HEAD
+
+          git -C "$RUNNER_TEMP/melpazoid" init -q
+          git -C "$RUNNER_TEMP/melpazoid" fetch -q --depth=1 \
+            https://github.com/riscy/melpazoid.git \
+            154decb03995999d665d18fbb30e975fec1cec05
+          git -C "$RUNNER_TEMP/melpazoid" checkout -q FETCH_HEAD
+      - name: Byte-compile
+        run: ./scripts/byte-compile.sh --check
+      - name: Checkdoc
+        run: ./scripts/checkdoc.sh
+      - name: Package-lint
+        run: ./scripts/package-lint.sh
+      - name: MELPA package-build install check
+        env:
+          MELPA_ROOT: ${{ runner.temp }}/melpa
+        run: ./scripts/melpa-build-install-check.sh
+      - name: Native Melpazoid check (without Docker)
+        env:
+          MELPAZOID_DIR: ${{ runner.temp }}/melpazoid
+        run: ./scripts/melpazoid-native.sh
+
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        emacs-version: ["30.2", "31.1"]
+    env:
+      MISE_YES: "1"
+    steps:
+      - uses: actions/checkout@v4
+      - name: Set up Emacs ${{ matrix.emacs-version }}
+        uses: purcell/setup-emacs@master
+        with:
+          version: ${{ matrix.emacs-version }}
+      - name: Verify Emacs
+        run: emacs --version
+      - name: Cache mise installs
+        uses: actions/cache@v4
+        with:
+          path: ~/.local/share/mise/installs
+          key: mise-${{ runner.arch }}-bun-python-uv-ruff
+      - name: Install mise and tools
+        env:
+          GITHUB_TOKEN: ""
+        run: |
+          curl https://mise.run | sh
+          mise use -g bun@latest python@3.10 uv@latest ruff@latest
+          mise install
+          echo "$HOME/.local/share/mise/shims" >> "$GITHUB_PATH"
+      - name: Cache bun dependencies
+        uses: actions/cache@v4
+        with:
+          path: ~/.bun/install/cache
+          key: bun-${{ runner.arch }}-${{ hashFiles('bun.lock') }}
+          restore-keys: bun-${{ runner.arch }}-
+      - name: Cache uv packages
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/uv
+          key: uv-cache-${{ runner.arch }}-${{ hashFiles('pyproject.toml') }}
+          restore-keys: uv-cache-${{ runner.arch }}-
+      - name: Install LSP servers
+        run: |
+          uv tool install basedpyright
+          uv tool install rassumfrassum
+          uv tool install ty
+      - name: Install project dependencies
+        run: bun install
+      - name: Check
+        run: bun run check
+      - name: Test
+        run: |
+          export LIVE_TEST_JOBS=$(nproc)
+          bun run test:all
