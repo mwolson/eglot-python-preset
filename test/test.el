@@ -196,16 +196,6 @@ If TARGET-NAME is non-nil, rename the file."
                              (alist-get 'installed entry))
                    return ver))))))
 
-(defun my-test-ty-unresolved-import-code ()
-  "Return the diagnostic code `ty' emits for an unresolved import.
-`ty' 1.0.0 renamed `unresolved-import' to `import-not-found'."
-  (with-temp-buffer
-    (if (and (eql 0 (call-process "ty" nil '(t nil) nil "--version"))
-             (string-match "ty \\([0-9]+\\)\\." (buffer-string))
-             (>= (string-to-number (match-string 1 (buffer-string))) 1))
-        "import-not-found"
-      "unresolved-import")))
-
 (defun my-test-live-tests-enabled-p ()
   "Return non-nil when opt-in live tests should run."
   my-test-run-live-tests)
