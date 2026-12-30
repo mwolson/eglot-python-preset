@@ -169,6 +169,27 @@ When you open a file containing PEP-723 metadata:
 2. It locates or allows you to manually create an isolated environment via `uv`
 3. The LSP server is configured to use that environment for type checking
 
+Scripts can also select a Python interpreter via a `mise` or `uv` shebang on the
+first line:
+
+```python
+#!/usr/bin/env -S mise x python@3.12 -- uv run --python python
+# /// script
+# dependencies = ["requests"]
+# ///
+```
+
+By default, `eglot-python-preset-pep-723-command-functions` enables both `mise`
+shebang resolution (`eglot-python-preset-pep-723-mise-shebang`) and `uv`
+resolution (`eglot-python-preset-pep-723-uv-command`). Supported `mise` shebangs
+accept `mise x` or `mise exec` with numeric `python@VERSION` (and optional
+`uv@VERSION`) specs and safe `uv run` flags such as `--python`, `-p`,
+`--no-managed-python`, `--script`, and `-q`/`--quiet`. Passive interpreter and
+cache lookups set `MISE_AUTO_INSTALL=0` and `MISE_EXEC_AUTO_INSTALL=0` and warn
+with `M-x eglot-python-preset-mise-install` if a requested tool is not installed
+yet, so opening a file never downloads missing tool versions automatically.
+Other shebangs are never shell-evaluated and fall through to direct `uv`.
+
 ### Commands
 
 - **`M-x eglot-python-preset-sync-environment`** - Sync dependencies for the
@@ -182,6 +203,11 @@ When you open a file containing PEP-723 metadata:
 
 - **`M-x eglot-python-preset-run-script`** - Run the current PEP-723 script
   using `uv run`. Opens a compilation buffer with the output.
+
+- **`M-x eglot-python-preset-mise-install`** - Install the `mise` tool versions
+  declared in the current script's `mise` shebang in a compilation buffer. Use
+  this before `eglot-python-preset-sync-environment` when a required Python
+  version is not installed in `mise` yet.
 
 ## Configuration
 
@@ -311,6 +337,37 @@ Files that indicate a Python project root:
         '("pyproject.toml" "requirements.txt"))  ; default
 ```
 
+### `eglot-python-preset-pep-723-command-functions`
+
+Functions that resolve the command used for PEP-723 script operations
+(`cache-dir`, `python-find`, `sync`, and `run`). Functions are tried in order
+until one returns a non-nil command:
+
+```elisp
+(setopt eglot-python-preset-pep-723-command-functions
+        '(eglot-python-preset-pep-723-mise-shebang
+          eglot-python-preset-pep-723-uv-command))  ; default
+```
+
+To use only direct `uv` (disabling `mise` shebang parsing), or only `mise`:
+
+```elisp
+(setopt eglot-python-preset-pep-723-command-functions
+        '(eglot-python-preset-pep-723-uv-command))
+```
+
+To integrate another wrapper or custom `uv` flags, add a function accepting
+`(action script-path default-command)` and returning either an argv list of
+strings, a plist `(:command ARGV :env ENV-LIST)`, a plist `(:warning MESSAGE)`
+when a prerequisite is missing, or `nil` to fall through:
+
+```elisp
+(add-hook 'eglot-python-preset-pep-723-command-functions
+          (lambda (action _script-path command)
+            (when (memq action '(sync run))
+              (append '("my-wrapper" "--") command))))
+```
+
 ### `eglot-python-preset-rass-max-contextual-presets`
 
 Contextual `rass` presets are the ones that embed per-script or project-local
@@ -392,6 +449,10 @@ prompting:
 - `eglot-python-preset-python-modes` accepts lists of symbols.
 - `eglot-python-preset-python-project-markers` accepts lists of filename
   strings.
+- `eglot-python-preset-pep-723-command-functions` accepts lists containing the
+  built-in resolver symbols (`eglot-python-preset-pep-723-mise-shebang` and
+  `eglot-python-preset-pep-723-uv-command`). Custom functions are not treated as
+  safe in `.dir-locals.el`.
 
 #### Using `dir-locals-set-directory-class` (init file, no project changes)
 

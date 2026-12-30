@@ -195,6 +195,36 @@ resolution and any supported special handling."
   :type '(repeat string)
   :group 'eglot-python-preset)
 
+;;;###autoload
+(defcustom eglot-python-preset-pep-723-command-functions
+  '(eglot-python-preset-pep-723-mise-shebang
+    eglot-python-preset-pep-723-uv-command)
+  "Functions that resolve the command used for PEP-723 scripts.
+
+Each function is called in order with three arguments: ACTION,
+SCRIPT-PATH, and DEFAULT-COMMAND.  ACTION is one of `cache-dir',
+`python-find', `sync', or `run'.  SCRIPT-PATH is the expanded path to
+the script file, or nil when resolving a generic cache directory.
+DEFAULT-COMMAND is the default `uv' command list for ACTION.
+
+The first function to return a non-nil value wins.  A return value may
+be:
+- a list of command strings (program followed by arguments),
+- a plist (:command COMMAND :env ENV), where ENV is a list of
+  \"VAR=VALUE\" strings prepended to `process-environment', or
+- a plist (:warning MESSAGE) when a prerequisite is missing and the
+  command should not be run.
+
+Return nil to pass resolution to the next function in the list."
+  :type '(repeat
+          (choice
+           (function-item :tag "Mise shebang"
+                          eglot-python-preset-pep-723-mise-shebang)
+           (function-item :tag "uv (direct and uv shebang)"
+                          eglot-python-preset-pep-723-uv-command)
+           (function :tag "Custom function")))
+  :group 'eglot-python-preset)
+
 (defun eglot-python-preset--lsp-server-safe-p (value)
   "Return non-nil if VALUE is a safe `eglot-python-preset-lsp-server' value."
   (memq value '(ty basedpyright pyrefly rass zuban)))
@@ -241,6 +271,18 @@ are excluded because they could execute arbitrary programs."
 (put 'eglot-python-preset-python-project-markers 'safe-local-variable
      #'eglot-python-preset--project-markers-safe-p)
 
+(defun eglot-python-preset--pep-723-command-functions-safe-p (value)
+  "Return non-nil if VALUE is safe for PEP-723 command functions.
+Only lists of built-in PEP-723 command functions are considered safe."
+  (and (listp value)
+       (seq-every-p (lambda (item)
+                      (memq item '(eglot-python-preset-pep-723-mise-shebang
+                                   eglot-python-preset-pep-723-uv-command)))
+                    value)))
+
+(put 'eglot-python-preset-pep-723-command-functions 'safe-local-variable
+     #'eglot-python-preset--pep-723-command-functions-safe-p)
+
 (defun eglot-python-preset-has-metadata-p ()
   "Return non-nil if current buffer has PEP-723 script metadata."
   (let ((case-fold-search nil))
@@ -253,50 +295,358 @@ are excluded because they could execute arbitrary programs."
             (when (re-search-forward "^# /// script$" nil t)
               (re-search-forward "^# ///$" nil t))))))))
 
-(defun eglot-python-preset--uv-env-dir ()
-  "Return the uv script environments directory.
+(defun eglot-python-preset--script-first-line (script-path)
+  "Return the first line of SCRIPT-PATH without trailing newline, or nil.
+Reads from the visiting buffer when open, otherwise from disk."
+  (when script-path
+    (let ((buf (find-buffer-visiting script-path)))
+      (cond
+       ((and buf (buffer-live-p buf))
+        (with-current-buffer buf
+          (save-excursion
+            (save-restriction
+              (widen)
+              (goto-char (point-min))
+              (string-trim-right
+               (buffer-substring-no-properties
+                (line-beginning-position) (line-end-position))
+               "\r")))))
+       ((file-readable-p script-path)
+        (with-temp-buffer
+          (insert-file-contents script-path nil 0 1024)
+          (goto-char (point-min))
+          (string-trim-right
+           (buffer-substring-no-properties
+            (line-beginning-position) (line-end-position))
+           "\r")))))))
 
-Uses `uv cache dir` to get the cache location, then appends environments-v2/."
-  (let ((cache-dir (string-trim (shell-command-to-string "uv cache dir"))))
-    (unless (string-empty-p cache-dir)
-      (file-name-as-directory
-       (expand-file-name "environments-v2" cache-dir)))))
+(defun eglot-python-preset--safe-shebang-tokens (line)
+  "Tokenize an `/usr/bin/env -S' shebang LINE into safe tokens, or nil.
+Rejects lines containing shell metacharacters so arbitrary commands or
+expansions are never interpreted."
+  (when (and line
+             (not (string-match-p "[][;&|`$()<>\\\\'\"*?{}~]" line)))
+    (let ((case-fold-search nil))
+      (save-match-data
+        (when (string-match
+               "\\`#![ \t]*/usr/bin/env[ \t]+-S[ \t]+\\(.+\\)\\'"
+               line)
+          (split-string (string-trim (match-string 1 line)) "[ \t]+" t))))))
+
+(defun eglot-python-preset--safe-python-value-p (value)
+  "Return non-nil if VALUE is a safe `--python' argument token."
+  (and (stringp value)
+       (let ((case-fold-search nil))
+         (string-match-p "\\`[A-Za-z0-9][A-Za-z0-9._+-]*\\'" value))))
+
+(defun eglot-python-preset--parse-uv-run-args (tokens)
+  "Parse safe `uv run' shebang TOKENS.
+TOKENS must begin with \"uv\" and \"run\".  Returns a plist
+\(:ok t :python VALUE :no-managed-python BOOL) when every trailing
+argument is a recognized safe flag, or nil otherwise."
+  (when (and (equal (car tokens) "uv")
+             (equal (cadr tokens) "run"))
+    (let ((rest (cddr tokens))
+          (python-val nil)
+          (no-managed nil)
+          (valid t))
+      (while (and rest valid)
+        (let ((tok (pop rest)))
+          (cond
+           ((member tok '("--script" "-q" "--quiet"))
+            nil)
+           ((equal tok "--no-managed-python")
+            (setq no-managed t))
+           ((member tok '("--python" "-p"))
+            (let ((val (pop rest)))
+              (if (eglot-python-preset--safe-python-value-p val)
+                  (setq python-val val)
+                (setq valid nil))))
+           ((string-prefix-p "--python=" tok)
+            (let ((val (substring tok (length "--python="))))
+              (if (eglot-python-preset--safe-python-value-p val)
+                  (setq python-val val)
+                (setq valid nil))))
+           (t
+            (setq valid nil)))))
+      (when valid
+        (list :ok t
+              :python python-val
+              :no-managed-python no-managed)))))
+
+(defun eglot-python-preset--apply-uv-run-args (action default-command parsed)
+  "Apply PARSED `uv run' flags to DEFAULT-COMMAND for ACTION."
+  (let* ((python-val (plist-get parsed :python))
+         (no-managed (plist-get parsed :no-managed-python))
+         (extra (pcase action
+                  ('cache-dir nil)
+                  ('python-find
+                   (when no-managed '("--no-managed-python")))
+                  ((or 'sync 'run)
+                   (append (when python-val (list "--python" python-val))
+                           (when no-managed '("--no-managed-python")))))))
+    (if (null extra)
+        default-command
+      (let ((prefix-len (if (eq action 'python-find) 3 2)))
+        (append (seq-take default-command prefix-len)
+                extra
+                (nthcdr prefix-len default-command))))))
+
+(defun eglot-python-preset--parse-mise-shebang (line)
+  "Parse a supported `mise' + `uv run' shebang LINE.
+Returns a plist (:tools TOOL-SPECS :uv-args PARSED) or nil.
+Only `python@VERSION' and `uv@VERSION' specs with numeric versions are
+accepted, and at least one `python@VERSION' spec is required."
+  (when-let* ((tokens (eglot-python-preset--safe-shebang-tokens line)))
+    (when (and (equal (car tokens) "mise")
+               (member (cadr tokens) '("x" "exec")))
+      (let ((rest (cddr tokens))
+            (tools nil)
+            (has-python nil)
+            (case-fold-search nil)
+            (valid t))
+        (while (and rest valid (not (equal (car rest) "--")))
+          (let ((tok (pop rest)))
+            (if (string-match-p
+                 "\\`\\(?:python\\|uv\\)@[0-9]+\\(?:\\.[0-9]+\\)*\\'"
+                 tok)
+                (progn
+                  (when (string-prefix-p "python@" tok)
+                    (setq has-python t))
+                  (push tok tools))
+              (setq valid nil))))
+        (when (and valid has-python (equal (car rest) "--"))
+          (when-let* ((uv-args (eglot-python-preset--parse-uv-run-args
+                                (cdr rest))))
+            (list :tools (nreverse tools)
+                  :uv-args uv-args)))))))
+
+(defun eglot-python-preset--mise-missing-tools (tools &optional directory)
+  "Return the subset of mise TOOLS not currently installed.
+Uses `mise where' in DIRECTORY without triggering auto-install."
+  (when (executable-find "mise")
+    (let ((default-directory (or directory default-directory))
+          (process-environment
+           (append '("MISE_AUTO_INSTALL=0" "MISE_EXEC_AUTO_INSTALL=0")
+                   process-environment))
+          (missing nil))
+      (dolist (tool tools)
+        (unless (eql 0 (call-process "mise" nil nil nil "where" tool))
+          (push tool missing)))
+      (nreverse missing))))
+
+(defun eglot-python-preset--mise-missing-tools-warning (missing)
+  "Format a warning message for MISSING mise tool specs."
+  (if (= (length missing) 1)
+      (format "mise tool %s is not installed. Run M-x eglot-python-preset-mise-install"
+              (car missing))
+    (format "mise tools %s are not installed. Run M-x eglot-python-preset-mise-install"
+            (string-join missing ", "))))
+
+(defun eglot-python-preset-pep-723-mise-shebang (action script-path
+                                                        default-command)
+  "Resolve PEP-723 ACTION for SCRIPT-PATH using a `mise' shebang.
+Recognizes shebangs of the form
+  #!/usr/bin/env -S mise x python@3.12 -- uv run --python python
+\(also accepting `mise exec', optional `uv@VERSION', and safe `uv run'
+flags) and wraps DEFAULT-COMMAND with `mise x'.  Disables mise
+auto-install during passive `cache-dir' and `python-find' lookups, and
+reports a `:warning' when a required tool is not installed in mise.
+Returns nil when SCRIPT-PATH does not have a matching mise shebang."
+  (when-let* ((line (eglot-python-preset--script-first-line script-path))
+              (parsed (eglot-python-preset--parse-mise-shebang line)))
+    (let* ((tools (plist-get parsed :tools))
+           (missing (when (memq action '(python-find sync run))
+                      (eglot-python-preset--mise-missing-tools
+                       tools (when script-path
+                               (file-name-directory script-path))))))
+      (if missing
+          (list :warning
+                (eglot-python-preset--mise-missing-tools-warning missing))
+        (let* ((uv-cmd (eglot-python-preset--apply-uv-run-args
+                        action default-command (plist-get parsed :uv-args)))
+               (cmd (append (list "mise" "x") tools (list "--") uv-cmd)))
+          (if (memq action '(cache-dir python-find))
+              (list :command cmd
+                    :env '("MISE_AUTO_INSTALL=0" "MISE_EXEC_AUTO_INSTALL=0"))
+            cmd))))))
+
+(defun eglot-python-preset-pep-723-uv-command (action script-path
+                                                      default-command)
+  "Resolve PEP-723 ACTION for SCRIPT-PATH using `uv'.
+Honors safe `uv run' shebang flags (such as `--python' or
+`--no-managed-python') when present on line 1, and otherwise returns
+DEFAULT-COMMAND."
+  (let* ((line (eglot-python-preset--script-first-line script-path))
+         (tokens (eglot-python-preset--safe-shebang-tokens line))
+         (parsed (when tokens
+                   (eglot-python-preset--parse-uv-run-args tokens))))
+    (if parsed
+        (eglot-python-preset--apply-uv-run-args
+         action default-command parsed)
+      default-command)))
+
+(defun eglot-python-preset--pep-723-default-command (action script-path)
+  "Return the default `uv' command list for ACTION and SCRIPT-PATH."
+  (pcase action
+    ('cache-dir '("uv" "cache" "dir"))
+    ('python-find (list "uv" "python" "find" "--script" script-path))
+    ('sync (list "uv" "sync" "--script" script-path))
+    ('run (list "uv" "run" script-path))
+    (_ (error "Unknown PEP-723 action: %S" action))))
+
+(defun eglot-python-preset--normalize-pep-723-command-spec (spec)
+  "Normalize PEP-723 command resolver return SPEC.
+Returns nil, (:command CMD :env ENV), or (:warning MESSAGE)."
+  (cond
+   ((null spec) nil)
+   ((and (listp spec) (keywordp (car spec)))
+    (let ((cmd (plist-get spec :command))
+          (env (plist-get spec :env))
+          (warning (plist-get spec :warning)))
+      (cond
+       ((and warning (null cmd))
+        (unless (stringp warning)
+          (error "Invalid PEP-723 :warning in %S" spec))
+        (list :warning warning))
+       (t
+        (unless (and (listp cmd) (consp cmd) (seq-every-p #'stringp cmd))
+          (error "Invalid PEP-723 :command in %S" spec))
+        (unless (and (listp env) (seq-every-p #'stringp env))
+          (error "Invalid PEP-723 :env in %S" spec))
+        (list :command cmd :env env)))))
+   ((and (listp spec) (consp spec) (seq-every-p #'stringp spec))
+    (list :command spec :env nil))
+   (t
+    (error "Invalid PEP-723 command spec: %S" spec))))
+
+(defun eglot-python-preset--pep-723-resolve-command (action script-path)
+  "Resolve PEP-723 command spec for ACTION and SCRIPT-PATH.
+Runs `eglot-python-preset-pep-723-command-functions' in order and
+returns (:command ARGV :env ENV-LIST), or nil if no resolver matches."
+  (let* ((script-path (when script-path (expand-file-name script-path)))
+         (default-command (eglot-python-preset--pep-723-default-command
+                           action script-path)))
+    (cl-loop for fn in eglot-python-preset-pep-723-command-functions
+             for result = (funcall fn action script-path default-command)
+             when result
+             return (eglot-python-preset--normalize-pep-723-command-spec
+                     result))))
+
+(defun eglot-python-preset--first-nonempty-line (text)
+  "Return the first non-blank line of TEXT, or nil."
+  (when (and text (not (string-empty-p text)))
+    (cl-loop for line in (split-string text "\r?\n")
+             for trimmed = (string-trim line)
+             unless (string-empty-p trimmed)
+             return trimmed)))
+
+(defun eglot-python-preset--call-pep-723-command (spec)
+  "Run PEP-723 command SPEC synchronously, capturing stdout and stderr.
+Returns a plist (:status STATUS :stdout STDOUT :stderr STDERR :program PROGRAM),
+where STATUS is an exit code or `missing' if PROGRAM is not found."
+  (let* ((command (plist-get spec :command))
+         (env (plist-get spec :env))
+         (program (car command))
+         (args (cdr command)))
+    (if (not (executable-find program))
+        (list :status 'missing :stdout "" :stderr "" :program program)
+      (let ((stderr-file (make-temp-file "eglot-py-stderr-"))
+            (process-environment (append env process-environment)))
+        (unwind-protect
+            (with-temp-buffer
+              (let ((status (apply #'call-process program nil
+                                   (list t stderr-file) nil args))
+                    (stdout (string-trim (buffer-string)))
+                    (stderr (with-temp-buffer
+                              (insert-file-contents stderr-file)
+                              (string-trim (buffer-string)))))
+                (list :status status
+                      :stdout stdout
+                      :stderr stderr
+                      :program program)))
+          (when (file-exists-p stderr-file)
+            (delete-file stderr-file)))))))
+
+(defun eglot-python-preset--uv-env-dir (&optional script-path)
+  "Return the uv script environments directory for SCRIPT-PATH.
+
+Uses the resolved PEP-723 `cache-dir' command to get the cache
+location, then appends environments-v2/."
+  (when-let* ((spec (eglot-python-preset--pep-723-resolve-command
+                     'cache-dir script-path))
+              ((plist-get spec :command)))
+    (let* ((default-directory (if script-path
+                                  (file-name-directory
+                                   (expand-file-name script-path))
+                                default-directory))
+           (result (eglot-python-preset--call-pep-723-command spec))
+           (cache-dir (when (eql (plist-get result :status) 0)
+                        (plist-get result :stdout))))
+      (when (and cache-dir (not (string-empty-p cache-dir)))
+        (file-name-as-directory
+         (expand-file-name "environments-v2" cache-dir))))))
 
 (defvar eglot-python-preset--warned-scripts (make-hash-table :test 'equal)
-  "Hash table tracking scripts we've warned about unsynced environments.")
+  "Hash table mapping script paths to the last warning shown.")
+
+(defun eglot-python-preset--warn-script-once (script-path warning-msg)
+  "Display WARNING-MSG once per SCRIPT-PATH until it changes or is cleared."
+  (unless (equal (gethash script-path eglot-python-preset--warned-scripts)
+                 warning-msg)
+    (puthash script-path warning-msg eglot-python-preset--warned-scripts)
+    (display-warning 'eglot-python-preset warning-msg :warning)))
 
 (defun eglot-python-preset-get-python-path (script-path)
-  "Get Python interpreter path for SCRIPT-PATH using uv.
+  "Get Python interpreter path for SCRIPT-PATH.
 
-Runs `uv python find --script SCRIPT-PATH'.
-Displays a warning if the environment needs to be synced.
-Returns the Python path, or nil if uv is not available."
-  (if (not (executable-find "uv"))
-      (progn
-        (message "[eglot-python-preset] uv not found")
-        nil)
-    (let* ((script-path (expand-file-name script-path))
-           (env-dir (eglot-python-preset--uv-env-dir))
-           (default-directory (file-name-directory script-path))
-           (output (shell-command-to-string
-                    (format "uv python find --script %s"
-                            (shell-quote-argument script-path))))
-           (python-path (string-trim output)))
-      (cond
-       ((string-empty-p python-path)
-        (message "[eglot-python-preset] uv couldn't find Python for %s"
-                 script-path)
-        nil)
-       ((and env-dir (string-prefix-p env-dir python-path))
-        python-path)
-       (t
-        (unless (gethash script-path eglot-python-preset--warned-scripts)
-          (puthash script-path t eglot-python-preset--warned-scripts)
-          (display-warning
-           'eglot-python-preset
-           "Environment not synced. Run M-x eglot-python-preset-sync-environment"
-           :warning))
-        python-path)))))
+Resolves the lookup command via `eglot-python-preset-pep-723-command-functions'.
+Displays a warning if the environment needs to be synced or a prerequisite
+tool is missing.
+Returns the Python path, or nil if no resolver matched or lookup failed."
+  (let* ((script-path (expand-file-name script-path))
+         (spec (eglot-python-preset--pep-723-resolve-command
+                'python-find script-path)))
+    (cond
+     ((null spec)
+      nil)
+     ((plist-get spec :warning)
+      (eglot-python-preset--warn-script-once
+       script-path (plist-get spec :warning))
+      nil)
+     ((not (executable-find (car (plist-get spec :command))))
+      (message "[eglot-python-preset] %s not found"
+               (car (plist-get spec :command)))
+      nil)
+     (t
+      (let* ((default-directory (file-name-directory script-path))
+             (result (eglot-python-preset--call-pep-723-command spec))
+             (status (plist-get result :status))
+             (program (plist-get result :program))
+             (python-path (when (eql status 0)
+                            (plist-get result :stdout)))
+             (err-line (eglot-python-preset--first-nonempty-line
+                        (plist-get result :stderr))))
+        (cond
+         ((not (eql status 0))
+          (if err-line
+              (message "[eglot-python-preset] %s failed for %s: %s"
+                       program script-path err-line)
+            (message "[eglot-python-preset] %s couldn't find Python for %s"
+                     program script-path))
+          nil)
+         ((string-empty-p python-path)
+          (message "[eglot-python-preset] %s couldn't find Python for %s"
+                   program script-path)
+          nil)
+         (t
+          (let ((env-dir (eglot-python-preset--uv-env-dir script-path)))
+            (if (and env-dir (string-prefix-p env-dir python-path))
+                python-path
+              (eglot-python-preset--warn-script-once
+               script-path
+               "Environment not synced. Run M-x eglot-python-preset-sync-environment")
+              python-path)))))))))
 
 (defun eglot-python-preset--python-env-dir (python-path)
   "Return the environment directory for PYTHON-PATH.
@@ -836,45 +1186,97 @@ project backends."
   (cdr project))
 
 ;;;###autoload
+(defun eglot-python-preset-mise-install ()
+  "Install `mise' tools declared in the current script's shebang.
+
+Runs `mise install' in a compilation buffer for the tool versions
+listed in the script's supported `mise' shebang.  After installation
+completes, run `eglot-python-preset-sync-environment' to create the
+script's uv environment."
+  (interactive)
+  (let ((script-path (buffer-file-name)))
+    (unless script-path
+      (user-error "No file associated with buffer"))
+    (let* ((line (eglot-python-preset--script-first-line script-path))
+           (parsed (eglot-python-preset--parse-mise-shebang line)))
+      (unless parsed
+        (user-error "Buffer does not have a supported mise shebang"))
+      (unless (executable-find "mise")
+        (user-error "Installation for mise not found"))
+      (remhash (expand-file-name script-path)
+               eglot-python-preset--warned-scripts)
+      (when-let* ((win (get-buffer-window "*Warnings*")))
+        (delete-window win))
+      (let ((default-directory (file-name-directory script-path)))
+        (compile (mapconcat #'shell-quote-argument
+                            (append '("mise" "install")
+                                    (plist-get parsed :tools))
+                            " "))))))
+
+;;;###autoload
 (defun eglot-python-preset-sync-environment ()
   "Sync the current PEP-723 script's environment, then restart Eglot.
 
-Runs `uv sync --script' on the current file.
+Resolves the sync command via `eglot-python-preset-pep-723-command-functions'.
 Uses shutdown + `eglot-ensure' instead of reconnect so that
 initializationOptions are recomputed (needed for ty)."
   (interactive)
   (let ((script-path (buffer-file-name)))
     (unless script-path
       (user-error "No file associated with buffer"))
-    (unless (executable-find "uv")
-      (user-error "Installation for uv not found"))
     (unless (eglot-python-preset-has-metadata-p)
       (user-error "Buffer does not contain PEP-723 metadata"))
-    (let* ((default-directory (file-name-directory script-path))
-           (status (call-process "uv" nil nil nil "sync" "--script"
-                                 script-path)))
-      (if (zerop status)
-          (progn
-            (remhash script-path eglot-python-preset--warned-scripts)
-            (when-let* ((win (get-buffer-window "*Warnings*")))
-              (delete-window win))
-            (message "Environment synced successfully, restarting eglot")
-            (when-let* ((server (eglot-current-server)))
-              (eglot-shutdown server))
-            (eglot-ensure))
-        (message "Failed to sync environment (exit code: %s)" status)))))
+    (let ((spec (eglot-python-preset--pep-723-resolve-command
+                 'sync script-path)))
+      (unless spec
+        (user-error "No PEP-723 command resolver matched this script"))
+      (when-let* ((warning (plist-get spec :warning)))
+        (user-error "%s" warning))
+      (let ((program (car (plist-get spec :command))))
+        (unless (executable-find program)
+          (user-error "Installation for %s not found" program)))
+      (let* ((default-directory (file-name-directory script-path))
+             (result (eglot-python-preset--call-pep-723-command spec))
+             (status (plist-get result :status))
+             (err-line (eglot-python-preset--first-nonempty-line
+                        (plist-get result :stderr))))
+        (if (eql status 0)
+            (progn
+              (remhash (expand-file-name script-path)
+                       eglot-python-preset--warned-scripts)
+              (when-let* ((win (get-buffer-window "*Warnings*")))
+                (delete-window win))
+              (message "Environment synced successfully, restarting eglot")
+              (when-let* ((server (eglot-current-server)))
+                (eglot-shutdown server))
+              (eglot-ensure))
+          (if err-line
+              (message "Failed to sync environment (exit code: %s): %s"
+                       status err-line)
+            (message "Failed to sync environment (exit code: %s)" status)))))))
 
 ;;;###autoload
 (defun eglot-python-preset-run-script ()
-  "Run the current file as a PEP-723 script using `uv run'."
+  "Run the current file as a PEP-723 script.
+Resolves the run command via `eglot-python-preset-pep-723-command-functions'."
   (interactive)
   (let ((script-path (buffer-file-name)))
     (unless script-path
       (user-error "No file associated with buffer"))
     (unless (eglot-python-preset-has-metadata-p)
       (user-error "Buffer does not contain PEP-723 metadata"))
-    (let ((default-directory (file-name-directory script-path)))
-      (compile (format "uv run %s" (shell-quote-argument script-path))))))
+    (let ((spec (eglot-python-preset--pep-723-resolve-command
+                 'run script-path)))
+      (unless spec
+        (user-error "No PEP-723 command resolver matched this script"))
+      (when-let* ((warning (plist-get spec :warning)))
+        (user-error "%s" warning))
+      (let ((default-directory (file-name-directory script-path))
+            (process-environment (append (plist-get spec :env)
+                                         process-environment)))
+        (compile (mapconcat #'shell-quote-argument
+                            (plist-get spec :command)
+                            " "))))))
 
 ;;;###autoload
 (defun eglot-python-preset-remove-environment ()
@@ -886,15 +1288,23 @@ After removal, run `eglot-python-preset-sync-environment' to recreate it."
   (let ((script-path (buffer-file-name)))
     (unless script-path
       (user-error "No file associated with buffer"))
-    (unless (executable-find "uv")
-      (user-error "Installation for uv not found"))
     (unless (eglot-python-preset-has-metadata-p)
       (user-error "Buffer does not contain PEP-723 metadata"))
-    (let ((python-path (eglot-python-preset-get-python-path script-path)))
+    (let ((spec (eglot-python-preset--pep-723-resolve-command
+                 'python-find script-path)))
+      (unless spec
+        (user-error "No PEP-723 command resolver matched this script"))
+      (when-let* ((warning (plist-get spec :warning)))
+        (user-error "%s" warning))
+      (let ((program (car (plist-get spec :command))))
+        (unless (executable-find program)
+          (user-error "Installation for %s not found" program))))
+    (let* ((default-directory (file-name-directory script-path))
+           (python-path (eglot-python-preset-get-python-path script-path)))
       (unless python-path
         (user-error "No environment found for this script"))
       (let ((env-dir (eglot-python-preset--python-env-dir python-path))
-            (uv-env-dir (eglot-python-preset--uv-env-dir)))
+            (uv-env-dir (eglot-python-preset--uv-env-dir script-path)))
         (unless env-dir
           (user-error "Could not determine environment directory"))
         (unless (file-directory-p env-dir)
