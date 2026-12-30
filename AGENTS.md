@@ -177,6 +177,26 @@ full interactive Emacs session.
   - Print output with `princ` and exit non-zero with `(kill-emacs 1)` on
     failure.
 
+### PR screenshots
+
+User-facing Emacs changes in this repository count as UI changes and should
+include screenshots in the PR description (uploaded via `gh-pr-screenshot` and
+inlined under `## Screenshots`). Cover the meaningful states the change affects:
+
+- `*Warnings*` buffers (missing tools, unsynced environments, version warnings)
+- `*compilation*` or output buffers from interactive commands (such as
+  `eglot-python-preset-mise-install` or `eglot-python-preset-run-script`)
+- `M-x customize-option` buffers when adding or changing `defcustom` types or
+  choices
+- Live diagnostics, hover, or mode-line changes when relevant
+
+To capture crisp PNGs without manual cropping on Cairo-enabled GUI Emacs, write
+a scratch script under `tmp/` (do not commit the script or PNGs) that sets up
+each state, clears the echo area with `(message nil)`, calls `(redisplay t)`,
+and writes `(x-export-frames (selected-frame) 'png)` to `tmp/*.png` before
+calling `(kill-emacs 0)`. Run it with `emacs -Q -L . -l tmp/<script>.el`, then
+inspect each PNG before uploading.
+
 ## Gotchas
 
 ### JSON serialization

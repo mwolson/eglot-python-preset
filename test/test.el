@@ -173,12 +173,28 @@ If TARGET-NAME is non-nil, rename the file."
   "Delete the uv-managed script environment for SCRIPT-PATH, if present."
   (let* ((python-path (eglot-python-preset-get-python-path script-path))
          (env-dir (eglot-python-preset--python-env-dir python-path))
-         (uv-env-dir (eglot-python-preset--uv-env-dir)))
+         (uv-env-dir (eglot-python-preset--uv-env-dir script-path)))
     (when (and env-dir
                uv-env-dir
                (file-directory-p env-dir)
                (string-prefix-p uv-env-dir env-dir))
       (delete-directory env-dir t))))
+
+(defun my-test-mise-installed-python-version ()
+  "Return an already-installed numeric `mise' Python version, or nil."
+  (when (executable-find "mise")
+    (with-temp-buffer
+      (when (eql 0 (call-process "mise" nil '(t nil) nil
+                                 "ls" "--installed" "--json" "python"))
+        (let* ((data (json-parse-string (buffer-string) :object-type 'alist))
+               (entries (append data nil)))
+          (cl-loop for entry in entries
+                   for ver = (alist-get 'version entry)
+                   when (and (stringp ver)
+                             (string-match-p
+                              "\\`[0-9]+\\(?:\\.[0-9]+\\)*\\'" ver)
+                             (alist-get 'installed entry))
+                   return ver))))))
 
 (defun my-test-live-tests-enabled-p ()
   "Return non-nil when opt-in live tests should run."
@@ -396,6 +412,423 @@ each match at least one actual source."
          (lambda ()
            (should-not (eglot-python-preset--pep-723-context))))
       (delete-file regular-py))))
+
+(ert-deftest eglot-python-preset-pep-723-command-functions-safe-local-variable ()
+  (let ((pred (get 'eglot-python-preset-pep-723-command-functions
+                   'safe-local-variable)))
+    (should (functionp pred))
+    (should (funcall pred nil))
+    (should (funcall pred '(eglot-python-preset-pep-723-mise-shebang)))
+    (should (funcall pred '(eglot-python-preset-pep-723-uv-command)))
+    (should (funcall pred '(eglot-python-preset-pep-723-mise-shebang
+                            eglot-python-preset-pep-723-uv-command)))
+    (should-not (funcall pred '(ignore)))
+    (should-not (funcall pred (list (lambda (_a _s cmd) cmd))))
+    (should-not (funcall pred '("uv")))
+    (should-not (funcall pred 'eglot-python-preset-pep-723-uv-command))))
+
+(ert-deftest eglot-python-preset-pep-723-command-functions-custom-type ()
+  (let ((widget (widget-convert
+                 (get 'eglot-python-preset-pep-723-command-functions
+                      'custom-type))))
+    (should (widget-apply widget :match
+                          eglot-python-preset-pep-723-command-functions))
+    (should (widget-apply widget :match nil))
+    (should (widget-apply widget :match
+                          '(eglot-python-preset-pep-723-uv-command)))
+    (should (widget-apply widget :match (list (lambda (_a _s cmd) cmd))))
+    (should-not (widget-apply widget :match '("uv")))))
+
+(ert-deftest eglot-python-preset-pep-723-mise-shebang-wraps-all-actions ()
+  (my-test-with-tmp-dir tmp-dir
+    (let ((script-path (expand-file-name "script.py" tmp-dir)))
+      (with-temp-file script-path
+        (insert "#!/usr/bin/env -S mise x python@3.12 -- uv run --python python\n")
+        (insert "# /// script\n# dependencies = []\n# ///\n"))
+      (cl-letf (((symbol-function 'eglot-python-preset--mise-missing-tools)
+                 (lambda (&rest _) nil)))
+        (should (equal
+                 (list :command '("mise" "x" "python@3.12" "--" "uv" "cache" "dir")
+                       :env '("MISE_AUTO_INSTALL=0" "MISE_EXEC_AUTO_INSTALL=0"))
+                 (eglot-python-preset--pep-723-resolve-command
+                  'cache-dir script-path)))
+        (should (equal
+                 (list :command (list "mise" "x" "python@3.12" "--"
+                                      "uv" "python" "find" "--script" script-path)
+                       :env '("MISE_AUTO_INSTALL=0" "MISE_EXEC_AUTO_INSTALL=0"))
+                 (eglot-python-preset--pep-723-resolve-command
+                  'python-find script-path)))
+        (should (equal
+                 (list :command (list "mise" "x" "python@3.12" "--"
+                                      "uv" "sync" "--python" "python"
+                                      "--script" script-path)
+                       :env nil)
+                 (eglot-python-preset--pep-723-resolve-command
+                  'sync script-path)))
+        (should (equal
+                 (list :command (list "mise" "x" "python@3.12" "--"
+                                      "uv" "run" "--python" "python" script-path)
+                       :env nil)
+                 (eglot-python-preset--pep-723-resolve-command
+                  'run script-path)))))))
+
+(ert-deftest eglot-python-preset-pep-723-mise-shebang-accepts-exec-and-flags ()
+  (my-test-with-tmp-dir tmp-dir
+    (let ((script-path (expand-file-name "script.py" tmp-dir)))
+      (with-temp-file script-path
+        (insert (concat "#!/usr/bin/env -S mise exec python@3.12.1 uv@0.6 "
+                        "-- uv run --no-managed-python -p python3 --script -q\n"))
+        (insert "# /// script\n# dependencies = []\n# ///\n"))
+      (cl-letf (((symbol-function 'eglot-python-preset--mise-missing-tools)
+                 (lambda (&rest _) nil)))
+        (should (equal
+                 (list :command (list "mise" "x" "python@3.12.1" "uv@0.6" "--"
+                                      "uv" "python" "find" "--no-managed-python"
+                                      "--script" script-path)
+                       :env '("MISE_AUTO_INSTALL=0" "MISE_EXEC_AUTO_INSTALL=0"))
+                 (eglot-python-preset--pep-723-resolve-command
+                  'python-find script-path)))
+        (should (equal
+                 (list :command (list "mise" "x" "python@3.12.1" "uv@0.6" "--"
+                                      "uv" "sync" "--python" "python3"
+                                      "--no-managed-python"
+                                      "--script" script-path)
+                       :env nil)
+                 (eglot-python-preset--pep-723-resolve-command
+                  'sync script-path)))
+        (should (equal
+                 (list :command (list "mise" "x" "python@3.12.1" "uv@0.6" "--"
+                                      "uv" "run" "--python" "python3"
+                                      "--no-managed-python" script-path)
+                       :env nil)
+                 (eglot-python-preset--pep-723-resolve-command
+                  'run script-path)))))))
+
+(ert-deftest eglot-python-preset-pep-723-mise-rejects-unsafe-shebangs ()
+  (my-test-with-tmp-dir tmp-dir
+    (dolist (shebang
+             '("#!/usr/bin/env mise x python@3.12 -- uv run --python python"
+               "#!/usr/bin/env -S mise x python@3.12 -- uv run --python python; touch /tmp/nope"
+               "#!/usr/bin/env -S mise x python@3.12 -- uv run --python $(id)"
+               "#!/usr/bin/env -S mise x python@latest -- uv run --python python"
+               "#!/usr/bin/env -S mise x node@20 python@3.12 -- uv run --python python"
+               "#!/usr/bin/env -S mise x uv@0.6 -- uv run --python python"
+               "#!/usr/bin/env -S mise x python@3.12 -- uv run --python python extra"
+               "#!/usr/bin/env -S mise x python@3.12 uv run --python python"))
+      (let ((script-path (expand-file-name "script.py" tmp-dir)))
+        (with-temp-file script-path
+          (insert shebang "\n# /// script\n# dependencies = []\n# ///\n"))
+        (should-not
+         (eglot-python-preset-pep-723-mise-shebang
+          'sync script-path (list "uv" "sync" "--script" script-path)))
+        (should (equal
+                 (list :command (list "uv" "sync" "--script" script-path)
+                       :env nil)
+                 (eglot-python-preset--pep-723-resolve-command
+                  'sync script-path)))))))
+
+(ert-deftest eglot-python-preset-pep-723-uv-command-honors-uv-shebang-flags ()
+  (my-test-with-tmp-dir tmp-dir
+    (let ((uv-shebang-script (expand-file-name "uv-shebang.py" tmp-dir))
+          (plain-script (expand-file-name "plain.py" tmp-dir))
+          (unsafe-script (expand-file-name "unsafe.py" tmp-dir)))
+      (with-temp-file uv-shebang-script
+        (insert "#!/usr/bin/env -S uv run --python=3.12 --no-managed-python --script\n")
+        (insert "# /// script\n# dependencies = []\n# ///\n"))
+      (with-temp-file plain-script
+        (insert "# /// script\n# dependencies = []\n# ///\n"))
+      (with-temp-file unsafe-script
+        (insert "#!/usr/bin/env -S uv run --python 3.12; echo bad\n")
+        (insert "# /// script\n# dependencies = []\n# ///\n"))
+      (should (equal
+               (list :command (list "uv" "sync" "--python" "3.12"
+                                    "--no-managed-python"
+                                    "--script" uv-shebang-script)
+                     :env nil)
+               (eglot-python-preset--pep-723-resolve-command
+                'sync uv-shebang-script)))
+      (should (equal
+               (list :command (list "uv" "python" "find" "--no-managed-python"
+                                    "--script" uv-shebang-script)
+                     :env nil)
+               (eglot-python-preset--pep-723-resolve-command
+                'python-find uv-shebang-script)))
+      (should (equal
+               (list :command (list "uv" "sync" "--script" plain-script)
+                     :env nil)
+               (eglot-python-preset--pep-723-resolve-command
+                'sync plain-script)))
+      (should (equal
+               (list :command (list "uv" "sync" "--script" unsafe-script)
+                     :env nil)
+               (eglot-python-preset--pep-723-resolve-command
+                'sync unsafe-script))))))
+
+(ert-deftest eglot-python-preset-pep-723-command-functions-selective ()
+  (my-test-with-tmp-dir tmp-dir
+    (let ((mise-script (expand-file-name "mise.py" tmp-dir))
+          (plain-script (expand-file-name "plain.py" tmp-dir)))
+      (with-temp-file mise-script
+        (insert "#!/usr/bin/env -S mise x python@3.12 -- uv run --python python\n")
+        (insert "# /// script\n# dependencies = []\n# ///\n"))
+      (with-temp-file plain-script
+        (insert "# /// script\n# dependencies = []\n# ///\n"))
+      ;; Only uv enabled: ignores mise shebang.
+      (let ((eglot-python-preset-pep-723-command-functions
+             '(eglot-python-preset-pep-723-uv-command)))
+        (should (equal
+                 (list :command (list "uv" "sync" "--script" mise-script)
+                       :env nil)
+                 (eglot-python-preset--pep-723-resolve-command
+                  'sync mise-script))))
+      ;; Only mise enabled: plain script does not match any resolver.
+      (cl-letf (((symbol-function 'eglot-python-preset--mise-missing-tools)
+                 (lambda (&rest _) nil)))
+        (let ((eglot-python-preset-pep-723-command-functions
+               '(eglot-python-preset-pep-723-mise-shebang)))
+          (should (eglot-python-preset--pep-723-resolve-command
+                   'sync mise-script))
+          (should-not (eglot-python-preset--pep-723-resolve-command
+                       'sync plain-script))
+          (should-not (eglot-python-preset-get-python-path plain-script))
+          (my-test-with-file-buffer
+           plain-script
+           (lambda ()
+             (should-error (eglot-python-preset-sync-environment)
+                           :type 'user-error)
+             (should-error (eglot-python-preset-run-script)
+                           :type 'user-error)
+             (should-error (eglot-python-preset-remove-environment)
+                           :type 'user-error)))))
+      ;; Custom resolver prepended with plist :command and :env.
+      (let ((eglot-python-preset-pep-723-command-functions
+             (cons (lambda (action _script cmd)
+                     (list :command (append '("custom-wrap" "--") cmd)
+                           :env (list (format "TEST_ACTION=%s" action))))
+                   eglot-python-preset-pep-723-command-functions)))
+        (should (equal
+                 (list :command (list "custom-wrap" "--"
+                                      "uv" "run" plain-script)
+                       :env '("TEST_ACTION=run"))
+                 (eglot-python-preset--pep-723-resolve-command
+                  'run plain-script)))))))
+
+(ert-deftest eglot-python-preset-pep-723-reads-unsaved-buffer-shebang ()
+  (my-test-with-tmp-dir tmp-dir
+    (let ((script-path (expand-file-name "script.py" tmp-dir)))
+      (with-temp-file script-path
+        (insert "#!/usr/bin/env -S mise x python@3.11 -- uv run --python python\n")
+        (insert "# /// script\n# dependencies = []\n# ///\n"))
+      (cl-letf (((symbol-function 'eglot-python-preset--mise-missing-tools)
+                 (lambda (&rest _) nil)))
+        (my-test-with-file-buffer
+         script-path
+         (lambda ()
+           (goto-char (point-min))
+           (search-forward "python@3.11")
+           (replace-match "python@3.12")
+           (should (equal
+                    (list :command (list "mise" "x" "python@3.12" "--"
+                                         "uv" "sync" "--python" "python"
+                                         "--script" script-path)
+                          :env nil)
+                    (eglot-python-preset--pep-723-resolve-command
+                     'sync script-path)))
+           (set-buffer-modified-p nil)))))))
+
+(ert-deftest eglot-python-preset-pep-723-mise-missing-tool-warning-and-install ()
+  (my-test-with-tmp-dir tmp-dir
+    (let ((script-path (expand-file-name "script.py" tmp-dir))
+          (plain-path (expand-file-name "plain.py" tmp-dir))
+          (eglot-python-preset--warned-scripts (make-hash-table :test 'equal)))
+      (with-temp-file script-path
+        (insert "#!/usr/bin/env -S mise x python@3.13 uv@0.6 -- uv run --python python\n")
+        (insert "# /// script\n# dependencies = []\n# ///\n"))
+      (with-temp-file plain-path
+        (insert "# /// script\n# dependencies = []\n# ///\n"))
+      ;; Single missing tool warns once and blocks sync/run/remove.
+      (let ((warnings nil))
+        (cl-letf (((symbol-function 'eglot-python-preset--mise-missing-tools)
+                   (lambda (_tools &optional _dir) '("python@3.13")))
+                  ((symbol-function 'display-warning)
+                   (lambda (type msg &rest _)
+                     (push (cons type msg) warnings)))
+                  ((symbol-function 'call-process)
+                   (lambda (&rest _) (ert-fail "Should not run uv when mise tool missing"))))
+          (should-not (eglot-python-preset-get-python-path script-path))
+          (should-not (eglot-python-preset-get-python-path script-path))
+          (should (= 1 (length warnings)))
+          (should (equal "mise tool python@3.13 is not installed. Run M-x eglot-python-preset-mise-install to install it"
+                         (cdar warnings)))
+          (my-test-with-file-buffer
+           script-path
+           (lambda ()
+             (should-error (eglot-python-preset-sync-environment)
+                           :type 'user-error)
+             (should-error (eglot-python-preset-run-script)
+                           :type 'user-error)
+             (should-error (eglot-python-preset-remove-environment)
+                           :type 'user-error)))))
+      ;; Multiple missing tools formats plural warning.
+      (cl-letf (((symbol-function 'eglot-python-preset--mise-missing-tools)
+                 (lambda (_tools &optional _dir) '("python@3.13" "uv@0.6"))))
+        (should (equal
+                 (list :warning
+                       "mise tools python@3.13, uv@0.6 are not installed. Run M-x eglot-python-preset-mise-install to install them")
+                 (eglot-python-preset--pep-723-resolve-command
+                  'python-find script-path))))
+      ;; Interactive install command runs mise install in compile and clears warning.
+      (my-test-with-file-buffer
+       script-path
+       (lambda ()
+         (puthash (expand-file-name script-path) "old warning"
+                  eglot-python-preset--warned-scripts)
+         (let ((compiled nil))
+           (cl-letf (((symbol-function 'executable-find)
+                      (lambda (_prog) "/fake/mise"))
+                     ((symbol-function 'compile)
+                      (lambda (cmd) (setq compiled cmd))))
+             (eglot-python-preset-mise-install)
+             (should (equal (mapconcat #'shell-quote-argument
+                                       '("mise" "install" "python@3.13" "uv@0.6")
+                                       " ")
+                            compiled))
+             (should-not (gethash (expand-file-name script-path)
+                                  eglot-python-preset--warned-scripts))))))
+      ;; Interactive install errors on non-mise script or missing mise.
+      (my-test-with-file-buffer
+       plain-path
+       (lambda ()
+         (should-error (eglot-python-preset-mise-install) :type 'user-error)))
+      (my-test-with-file-buffer
+       script-path
+       (lambda ()
+         (cl-letf (((symbol-function 'executable-find) (lambda (_prog) nil)))
+           (should-error (eglot-python-preset-mise-install)
+                         :type 'user-error)))))))
+
+(ert-deftest eglot-python-preset-pep-723-call-command-handles-stderr-and-errors ()
+  (let ((ok (eglot-python-preset--call-pep-723-command
+             (list :command (list shell-file-name shell-command-switch
+                                  "printf '/tmp/python\\n'; printf 'warn line\\n' >&2")
+                   :env nil)))
+        (fail (eglot-python-preset--call-pep-723-command
+               (list :command (list shell-file-name shell-command-switch
+                                    "printf '/not/a/python\\n'; printf 'boom stderr\\n' >&2; exit 1")
+                     :env nil)))
+        (missing (eglot-python-preset--call-pep-723-command
+                  (list :command '("nonexistent-eglot-python-preset-bin-xyz")
+                        :env nil))))
+    (should (eql 0 (plist-get ok :status)))
+    (should (equal "/tmp/python" (plist-get ok :stdout)))
+    (should (equal "warn line" (plist-get ok :stderr)))
+    (should (eql 1 (plist-get fail :status)))
+    (should (equal "boom stderr" (plist-get fail :stderr)))
+    (should (eq 'missing (plist-get missing :status))))
+  (cl-letf (((symbol-function 'executable-find) (lambda (_prog) nil)))
+    (should-not (eglot-python-preset--uv-env-dir))))
+
+(ert-deftest eglot-python-preset-pep-723-mise-sync-run-lookup-and-remove ()
+  (my-test-with-tmp-dir tmp-dir
+    (let ((script-path (expand-file-name "script with spaces.py" tmp-dir)))
+      (with-temp-file script-path
+        (insert "#!/usr/bin/env -S mise x python@3.12 -- uv run --python python\n")
+        (insert "# /// script\n# dependencies = []\n# ///\nprint('ok')\n"))
+      (cl-letf (((symbol-function 'eglot-python-preset--mise-missing-tools)
+                 (lambda (&rest _) nil)))
+        (my-test-with-file-buffer
+         script-path
+         (lambda ()
+           ;; Sync runs mise-wrapped command and restarts eglot.
+           (let ((calls nil)
+                 (restarted nil))
+             (cl-letf (((symbol-function 'executable-find)
+                        (lambda (_prog) "/fake/mise"))
+                       ((symbol-function 'call-process)
+                        (lambda (program _in _out _display &rest args)
+                          (push (cons program args) calls)
+                          0))
+                       ((symbol-function 'eglot-current-server)
+                        (lambda () 'fake-server))
+                       ((symbol-function 'eglot-shutdown)
+                        (lambda (_server) (push 'shutdown restarted)))
+                       ((symbol-function 'eglot-ensure)
+                        (lambda () (push 'ensure restarted))))
+               (eglot-python-preset-sync-environment)
+               (should (equal
+                        (list "mise" "x" "python@3.12" "--" "uv" "sync"
+                              "--python" "python" "--script" script-path)
+                        (car calls)))
+               (should (equal '(ensure shutdown) restarted))))
+           ;; Sync failure does not restart eglot and reports stderr.
+           (let ((messages nil))
+             (cl-letf (((symbol-function 'executable-find)
+                        (lambda (_prog) "/fake/mise"))
+                       ((symbol-function 'call-process)
+                        (lambda (_program _in destination _display &rest _args)
+                          (when (and (consp destination) (stringp (cadr destination)))
+                            (with-temp-file (cadr destination)
+                              (insert "python@3.12 is not installed\n")))
+                          1))
+                       ((symbol-function 'message)
+                        (lambda (fmt &rest args)
+                          (push (apply #'format fmt args) messages)))
+                       ((symbol-function 'eglot-shutdown)
+                        (lambda (&rest _args) (ert-fail "Should not shutdown")))
+                       ((symbol-function 'eglot-ensure)
+                        (lambda () (ert-fail "Should not restart"))))
+               (eglot-python-preset-sync-environment)
+               (should (cl-some (lambda (m)
+                                  (string-match-p "python@3.12 is not installed" m))
+                                messages))))
+           ;; Run quotes arguments and binds :env in process-environment.
+           (let ((compiled-cmd nil)
+                 (captured-env nil)
+                 (eglot-python-preset-pep-723-command-functions
+                  (list (lambda (action path cmd)
+                          (let ((mise-res (eglot-python-preset-pep-723-mise-shebang
+                                           action path cmd)))
+                            (list :command mise-res
+                                  :env '("EGLOT_TEST_RUN_ENV=1")))))))
+             (cl-letf (((symbol-function 'compile)
+                        (lambda (cmd-str)
+                          (setq compiled-cmd cmd-str
+                                captured-env (getenv "EGLOT_TEST_RUN_ENV")))))
+               (eglot-python-preset-run-script)
+               (should (equal "1" captured-env))
+               (should (equal
+                        (mapconcat #'shell-quote-argument
+                                   (list "mise" "x" "python@3.12" "--"
+                                         "uv" "run" "--python" "python"
+                                         script-path)
+                                   " ")
+                        compiled-cmd))))
+           ;; Passive lookup suppresses mise auto-install and skips cache-dir on failure.
+           (let ((call-count 0)
+                 (seen-auto-install nil)
+                 (seen-exec-auto-install nil))
+             (cl-letf (((symbol-function 'executable-find)
+                        (lambda (_prog) "/fake/mise"))
+                       ((symbol-function 'call-process)
+                        (lambda (_program _in _dest _display &rest _args)
+                          (setq call-count (1+ call-count)
+                                seen-auto-install (getenv "MISE_AUTO_INSTALL")
+                                seen-exec-auto-install (getenv "MISE_EXEC_AUTO_INSTALL"))
+                          1)))
+               (should-not (eglot-python-preset-get-python-path script-path))
+               (should (= 1 call-count))
+               (should (equal "0" seen-auto-install))
+               (should (equal "0" seen-exec-auto-install))))
+           ;; Missing mise does not invoke uv.
+           (cl-letf (((symbol-function 'executable-find)
+                      (lambda (prog) (unless (equal prog "mise") "/fake/uv")))
+                     ((symbol-function 'call-process)
+                      (lambda (&rest _args) (ert-fail "Unexpected process"))))
+             (should-not (eglot-python-preset-get-python-path script-path))
+             (should-error (eglot-python-preset-sync-environment)
+                           :type 'user-error)
+             (should-error (eglot-python-preset-remove-environment)
+                           :type 'user-error))))))))
 
 (ert-deftest eglot-python-preset-uv-python-find-for-synced-script ()
   (skip-unless (executable-find "uv"))
@@ -1892,6 +2325,133 @@ the Python project boundary."
         (should (equal (alist-get 'error response) :null)))
       (should (>= (alist-get 'applyEditCount result) 1)))))
 
+(ert-deftest eglot-python-preset-pep-723-live-mise-sync-run-and-remove ()
+  "Live: sync, look up, run, and remove a mise-shebang PEP-723 script."
+  (skip-unless (my-test-live-tests-enabled-p))
+  (let ((py-version (my-test-mise-installed-python-version)))
+    (skip-unless py-version)
+    (my-test-with-tmp-dir tmp-dir
+      (let ((script-path (expand-file-name "script.py" tmp-dir))
+            (env-dir nil))
+        (with-temp-file script-path
+          (insert (format "#!/usr/bin/env -S mise x python@%s -- uv run --python python\n"
+                          py-version))
+          (insert "# /// script\n# dependencies = []\n# ///\n\n")
+          (insert "import sys\n")
+          (insert "print(f\"{sys.version_info.major}.{sys.version_info.minor}.{sys.version_info.micro} {sys.executable}\")\n"))
+        (unwind-protect
+            (my-test-with-file-buffer
+             script-path
+             (lambda ()
+               (should (derived-mode-p 'python-base-mode))
+               (should (eglot-python-preset-has-metadata-p))
+               (cl-letf (((symbol-function 'eglot-current-server) (lambda () nil))
+                         ((symbol-function 'eglot-ensure) #'ignore))
+                 (eglot-python-preset-sync-environment))
+               (let ((python-path
+                      (eglot-python-preset-get-python-path script-path)))
+                 (should python-path)
+                 (setq env-dir (eglot-python-preset--python-env-dir python-path))
+                 (should env-dir)
+                 (should (file-directory-p env-dir))
+                 (should (string-prefix-p
+                          (eglot-python-preset--uv-env-dir script-path)
+                          env-dir))
+                 (let ((command nil))
+                   (cl-letf (((symbol-function 'compile)
+                              (lambda (value) (setq command value))))
+                     (eglot-python-preset-run-script))
+                   (with-temp-buffer
+                     (should (zerop (call-process shell-file-name nil '(t nil) nil
+                                                  shell-command-switch command)))
+                     (should (equal (format "%s %s" py-version python-path)
+                                    (string-trim (buffer-string)))))))
+               (cl-letf (((symbol-function 'yes-or-no-p) (lambda (&rest _args) t))
+                         ((symbol-function 'eglot-current-server) (lambda () nil)))
+                 (eglot-python-preset-remove-environment))
+               (should-not (file-directory-p env-dir))))
+          (when (and env-dir (file-directory-p env-dir)
+                     (string-prefix-p
+                      (eglot-python-preset--uv-env-dir script-path) env-dir))
+            (delete-directory env-dir t)))))))
+
+(ert-deftest eglot-python-preset-pep-723-live-mise-passive-lookup-no-auto-install ()
+  "Live: missing mise Python warns with install command and does not auto-install."
+  (skip-unless (my-test-live-tests-enabled-p))
+  (skip-unless (executable-find "mise"))
+  (my-test-with-tmp-dir tmp-dir
+    (let ((script-path (expand-file-name "missing-version.py" tmp-dir))
+          (warnings nil)
+          (process-environment
+           (append '("MISE_AUTO_INSTALL=1" "MISE_EXEC_AUTO_INSTALL=1")
+                   process-environment)))
+      (with-temp-file script-path
+        (insert "#!/usr/bin/env -S mise x python@3.99.99 -- uv run --python python\n")
+        (insert "# /// script\n# dependencies = []\n# ///\nprint('hi')\n"))
+      (cl-letf (((symbol-function 'display-warning)
+                 (lambda (type msg &rest _)
+                   (push (cons type msg) warnings))))
+        (should-not (eglot-python-preset-get-python-path script-path))
+        (should (cl-some (lambda (w)
+                           (string-match-p
+                            "python@3\\.99\\.99 is not installed.*eglot-python-preset-mise-install to install it"
+                            (cdr w)))
+                         warnings)))
+      (with-temp-buffer
+        (should (eql 0 (call-process "mise" nil '(t nil) nil
+                                     "ls" "--installed" "python")))
+        (should-not (string-match-p "3\\.99\\.99" (buffer-string)))))))
+
+(ert-deftest eglot-python-preset-pep-723-live-mise-rass-ty-ruff-smoke ()
+  "Live: real rass with ty + ruff against mise-synced PEP-723 scripts."
+  (skip-unless (my-test-live-tests-enabled-p))
+  (skip-unless (executable-find "python3"))
+  (skip-unless (executable-find "rass"))
+  (skip-unless (executable-find "ty"))
+  (skip-unless (executable-find "ruff"))
+  (let ((py-version (my-test-mise-installed-python-version)))
+    (skip-unless py-version)
+    (my-test-with-tmp-dir tmp-dir
+      (let ((unresolved (expand-file-name "pep-unresolved-import.py" tmp-dir))
+            (valid (expand-file-name "pep-valid.py" tmp-dir))
+            (shebang (format "#!/usr/bin/env -S mise x python@%s -- uv run --python python\n"
+                             py-version)))
+        (with-temp-file unresolved
+          (insert shebang)
+          (insert "# /// script\n# dependencies = []\n# ///\n\n")
+          (insert "import nonexistent_pkg_for_test\n"))
+        (set-file-modes unresolved #o755)
+        (with-temp-file valid
+          (insert shebang)
+          (insert "# /// script\n# dependencies = []\n# ///\n\n")
+          (insert "print(\"hello\")\n"))
+        (set-file-modes valid #o755)
+        (unwind-protect
+            (progn
+              (dolist (script (list unresolved valid))
+                (my-test-with-file-buffer
+                 script
+                 (lambda ()
+                   (cl-letf (((symbol-function 'eglot-current-server) (lambda () nil))
+                             ((symbol-function 'eglot-ensure) #'ignore))
+                     (eglot-python-preset-sync-environment)))))
+              (let* ((preset-path (my-test-rass-preset-path unresolved '(ty ruff)))
+                     (result (my-test--run-rass-session
+                              preset-path
+                              `((,unresolved . "python")
+                                (,valid . "python"))
+                              tmp-dir)))
+                (should (member "ty"
+                                (append (alist-get 'workspaceConfigSections result)
+                                        nil)))
+                (my-test--assert-file-diagnostics
+                 result unresolved
+                 (list "F401" (my-test-ty-unresolved-import-code))
+                 '("ty" "ruff"))
+                (my-test--assert-file-diagnostics result valid '())))
+          (my-test-delete-script-env-if-present unresolved)
+          (my-test-delete-script-env-if-present valid))))))
+
 (defun my-test-run-live-tests-parallel ()
   "Run all live tests in parallel child Emacs processes, then exit.
 Parallelism defaults to 6 or the LIVE_TEST_JOBS env variable."
@@ -1903,7 +2463,7 @@ Parallelism defaults to 6 or the LIVE_TEST_JOBS env variable."
              (expand-file-name "test/test.el" project-dir))
             (let (names)
               (while (re-search-forward
-                      "ert-deftest \\(eglot-python-preset-rass-live-[^ ()]+\\)"
+                      "ert-deftest \\(eglot-python-preset-[^ ()]*-live-[^ ()]+\\)"
                       nil t)
                 (push (match-string 1) names))
               (nreverse names))))
