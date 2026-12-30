@@ -184,6 +184,16 @@ If TARGET-NAME is non-nil, rename the file."
   "Return non-nil when opt-in live tests should run."
   my-test-run-live-tests)
 
+(defun my-test-ty-unresolved-import-code ()
+  "Return the diagnostic code `ty' emits for an unresolved import.
+`ty' 1.0.0 renamed `unresolved-import' to `import-not-found'."
+  (with-temp-buffer
+    (if (and (eql 0 (call-process "ty" nil '(t nil) nil "--version"))
+             (string-match "ty \\([0-9]+\\)\\." (buffer-string))
+             (>= (string-to-number (match-string 1 (buffer-string))) 1))
+        "import-not-found"
+      "unresolved-import")))
+
 (defun my-test--run-rass-session (preset-path file-specs root-dir
                                               &optional timeout min-events
                                               extra-args)
@@ -1203,8 +1213,8 @@ each match at least one actual source."
       (let ((result (eglot-python-preset--project-find src-dir)))
         (should result)
         (should (eq (car result) 'python-project))
-        (should (string= (cdr result)
-                          (file-name-as-directory project-dir)))))))
+        (should (string= (expand-file-name (cdr result))
+                         (file-name-as-directory project-dir)))))))
 
 (ert-deftest eglot-python-preset-project-find-without-lsp-context ()
   "Project find returns nil when eglot-lsp-context is not set."
@@ -1244,7 +1254,7 @@ each match at least one actual source."
       (with-temp-file src-file (insert ""))
       (with-current-buffer (find-file-noselect src-file)
         (unwind-protect
-            (should (string= (eglot-python-preset--project-root)
+            (should (string= (expand-file-name (eglot-python-preset--project-root))
                              (file-name-as-directory project-dir)))
           (kill-buffer))))))
 
@@ -1276,7 +1286,7 @@ the Python project boundary."
         (let ((result (eglot-python-preset--project-find frontend-src)))
           (should result)
           (should (eq (car result) 'python-project))
-          (should (string= (cdr result)
+          (should (string= (expand-file-name (cdr result))
                            (file-name-as-directory frontend-dir)))))
       ;; 2. Without eglot-lsp-context, project-find returns nil
       (let ((eglot-lsp-context nil))
@@ -1285,7 +1295,7 @@ the Python project boundary."
       (let ((vc-project (project-try-vc frontend-src)))
         (should vc-project)
         (should (string= (file-name-as-directory monorepo-dir)
-                          (project-root vc-project)))
+                         (expand-file-name (project-root vc-project))))
         ;; 4. project-files includes backend but excludes dist/
         (let ((files (project-files vc-project)))
           (should (cl-some (lambda (f) (string-suffix-p "backend/app.py" f))
@@ -1604,7 +1614,7 @@ the Python project boundary."
         (should (member "ty"
                         (append (alist-get 'workspaceConfigSections result) nil)))
         (my-test--assert-file-diagnostics
-         result unresolved '("unresolved-import") '("ty"))
+         result unresolved (list (my-test-ty-unresolved-import-code)) '("ty"))
         (my-test--assert-file-diagnostics result valid '())))))
 
 (ert-deftest eglot-python-preset-rass-live-real-ty-ruff-smoke ()
@@ -1634,7 +1644,8 @@ the Python project boundary."
         (should (member "ty"
                         (append (alist-get 'workspaceConfigSections result) nil)))
         (my-test--assert-file-diagnostics
-         result unresolved '("F401" "unresolved-import") '("ty" "ruff"))
+         result unresolved
+         (list "F401" (my-test-ty-unresolved-import-code)) '("ty" "ruff"))
         (my-test--assert-file-diagnostics result valid '())))))
 
 (ert-deftest eglot-python-preset-rass-live-real-basedpyright-smoke ()
@@ -1687,7 +1698,7 @@ the Python project boundary."
       (should (member "ty"
                       (append (alist-get 'workspaceConfigSections result) nil)))
       (my-test--assert-file-diagnostics
-       result unresolved '("unresolved-import") '("ty"))
+       result unresolved (list (my-test-ty-unresolved-import-code)) '("ty"))
       (my-test--assert-file-diagnostics result valid '()))))
 
 (ert-deftest eglot-python-preset-rass-live-real-basedpyright-non-pep-smoke ()
@@ -1803,7 +1814,8 @@ the Python project boundary."
         (should (member "ty"
                         (append (alist-get 'workspaceConfigSections result) nil)))
         (my-test--assert-file-diagnostics
-         result unresolved '("F401" "unresolved-import") '("ty" "ruff"))
+         result unresolved
+         (list "F401" (my-test-ty-unresolved-import-code)) '("ty" "ruff"))
         (my-test--assert-file-diagnostics result valid '())))))
 
 (ert-deftest eglot-python-preset-rass-live-real-ruff-ty-non-pep-smoke ()
@@ -1825,7 +1837,8 @@ the Python project boundary."
       (should (member "ty"
                       (append (alist-get 'workspaceConfigSections result) nil)))
       (my-test--assert-file-diagnostics
-       result unresolved '("F401" "unresolved-import") '("ty" "ruff"))
+       result unresolved
+       (list "F401" (my-test-ty-unresolved-import-code)) '("ty" "ruff"))
       (my-test--assert-file-diagnostics result valid '()))))
 
 ;; When Eglot loses track of edits it resends the whole buffer, and rass
