@@ -668,7 +668,7 @@ each match at least one actual source."
           (should-not (eglot-python-preset-get-python-path script-path))
           (should-not (eglot-python-preset-get-python-path script-path))
           (should (= 1 (length warnings)))
-          (should (equal "mise tool python@3.13 is not installed. Run M-x eglot-python-preset-mise-install"
+          (should (equal "mise tool python@3.13 is not installed. Run M-x eglot-python-preset-mise-install to install it"
                          (cdar warnings)))
           (my-test-with-file-buffer
            script-path
@@ -684,7 +684,7 @@ each match at least one actual source."
                  (lambda (_tools &optional _dir) '("python@3.13" "uv@0.6"))))
         (should (equal
                  (list :warning
-                       "mise tools python@3.13, uv@0.6 are not installed. Run M-x eglot-python-preset-mise-install")
+                       "mise tools python@3.13, uv@0.6 are not installed. Run M-x eglot-python-preset-mise-install to install them")
                  (eglot-python-preset--pep-723-resolve-command
                   'python-find script-path))))
       ;; Interactive install command runs mise install in compile and clears warning.
@@ -2404,7 +2404,7 @@ the Python project boundary."
         (should-not (eglot-python-preset-get-python-path script-path))
         (should (cl-some (lambda (w)
                            (string-match-p
-                            "python@3\\.99\\.99 is not installed.*eglot-python-preset-mise-install"
+                            "python@3\\.99\\.99 is not installed.*eglot-python-preset-mise-install to install it"
                             (cdr w)))
                          warnings)))
       (with-temp-buffer

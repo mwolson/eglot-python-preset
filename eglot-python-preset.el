@@ -438,9 +438,9 @@ Uses `mise where' in DIRECTORY without triggering auto-install."
 (defun eglot-python-preset--mise-missing-tools-warning (missing)
   "Format a warning message for MISSING mise tool specs."
   (if (= (length missing) 1)
-      (format "mise tool %s is not installed. Run M-x eglot-python-preset-mise-install"
+      (format "mise tool %s is not installed. Run M-x eglot-python-preset-mise-install to install it"
               (car missing))
-    (format "mise tools %s are not installed. Run M-x eglot-python-preset-mise-install"
+    (format "mise tools %s are not installed. Run M-x eglot-python-preset-mise-install to install them"
             (string-join missing ", "))))
 
 (defun eglot-python-preset-pep-723-mise-shebang (action script-path
