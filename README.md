@@ -169,6 +169,26 @@ When you open a file containing PEP-723 metadata:
 2. It locates or allows you to manually create an isolated environment via `uv`
 3. The LSP server is configured to use that environment for type checking
 
+Scripts can also select Python through a mise shebang on the first line:
+
+```python
+#!/usr/bin/env -S mise x python@3.12 -- uv run --python python
+# /// script
+# dependencies = ["diagrams"]
+# ///
+```
+
+For this shebang form, environment sync and script execution use
+`mise x python@3.12 -- uv` with `--python python`. Interpreter lookup and cache
+lookup use the same mise wrapper, so Eglot uses the script's uv environment.
+`mise` must be available to Emacs, and `uv` must be available inside mise. Save
+the file before syncing or running: the shebang is read from disk.
+
+Support is limited to the form shown above, with a numeric Python version (such
+as `3.12` or `3.12.1`). Other shebangs keep the default direct-uv behavior; the
+package does not execute arbitrary shebang commands. Only open trusted scripts:
+supported shebangs invoke mise during automatic interpreter lookup.
+
 ### Commands
 
 - **`M-x eglot-python-preset-sync-environment`** - Sync dependencies for the
