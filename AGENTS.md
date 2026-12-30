@@ -22,7 +22,7 @@ formatter integrations.
 Run checks against the working tree (no staging required):
 
 ```sh
-bun run hooks:check
+pnpm run hooks:check
 ```
 
 This runs the pre-commit hooks against all working tree files with
@@ -34,7 +34,7 @@ Prefer this for iterating on changes before committing.
 Run unit tests with:
 
 ```sh
-bun run test
+pnpm run test
 ```
 
 This executes the default ERT suite found in `test/test.el`.
@@ -42,26 +42,26 @@ This executes the default ERT suite found in `test/test.el`.
 Run live smoke tests with:
 
 ```sh
-bun run test:live
+pnpm run test:live
 ```
 
 This runs live `rass` integration tests in parallel (6 concurrent Emacs
 processes by default, configurable via `LIVE_TEST_JOBS` env var). It is slower
-than `bun run test`, so do not run it by default after every edit.
+than `pnpm run test`, so do not run it by default after every edit.
 
 Run both unit and live tests together with:
 
 ```sh
-bun run test:all
+pnpm run test:all
 ```
 
 For debugging a single live test failure, use the sequential runner:
 
 ```sh
-bun run test:live:sequential
+pnpm run test:live:sequential
 ```
 
-Good times to run `bun run test:live`:
+Good times to run `pnpm run test:live`:
 
 - After changing LSP startup or server-contact generation in
   `eglot-python-preset.el`
@@ -72,7 +72,7 @@ Good times to run `bun run test:live`:
 - After changing the live harness itself under `test/`
 - Before handing off a change that affects real `rass` integration behavior
 
-Usually `bun run test` plus `bun run check` is enough for docs-only changes,
+Usually `pnpm run test` plus `pnpm run check` is enough for docs-only changes,
 README edits, or purely static test refactors.
 
 #### Test fixture expectations
@@ -97,21 +97,21 @@ user-facing scenario.
 Run the MELPA-oriented checks with:
 
 ```sh
-bun run check:melpa
+pnpm run check:melpa
 ```
 
 This runs:
 
-- `bun run check`
-- `bun run check:doc`
-- `bun run check:package-lint`
-- `bun run check:melpa:install`
+- `pnpm run check`
+- `pnpm run check:doc`
+- `pnpm run check:package-lint`
+- `pnpm run check:melpa:install`
 
 There is also a variant that invokes the same four checks plus the full test
-suite via bun sub-commands:
+suite via pnpm sub-commands:
 
 ```sh
-bun run check:melpa:all
+pnpm run check:melpa:all
 ```
 
 If you only need one part of that checklist, you can run the sub-commands
@@ -126,10 +126,10 @@ package-lint, checkdoc, check-declare, forward-declarations, and miscellaneous
 lints), run:
 
 ```sh
-bun run check:melpazoid
+pnpm run check:melpazoid
 ```
 
-`bun run check:melpa:install` performs a local `package-build` build/install
+`pnpm run check:melpa:install` performs a local `package-build` build/install
 using a temporary snapshot repository outside the working tree. Keep that temp
 root outside this repo because `package-build` may run destructive cleanup in
 its own clone/build area.
@@ -139,7 +139,7 @@ its own clone/build area.
 Run the byte-compile check with:
 
 ```sh
-bun run check
+pnpm run check
 ```
 
 This byte-compiles `eglot-python-preset.el` and fails if there are any warnings.

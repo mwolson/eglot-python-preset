@@ -11,11 +11,11 @@
     "check": "./scripts/byte-compile.sh --check",
     "check:doc": "./scripts/checkdoc.sh",
     "check:melpa": "./scripts/melpa-check.sh",
-    "check:melpa:all": "bun run check && bun run check:doc && bun run check:package-lint && bun run check:melpa:install && bun run test:all",
+    "check:melpa:all": "pnpm run check && pnpm run check:doc && pnpm run check:package-lint && pnpm run check:melpa:install && pnpm run test:all",
     "check:melpa:install": "./scripts/melpa-build-install-check.sh",
     "check:melpazoid": "./scripts/melpazoid-native.sh",
     "check:package-lint": "./scripts/package-lint.sh",
-    "init": "bun run up && bun run init:hooks",
+    "init": "pnpm run up && pnpm run init:hooks",
     "init:hooks": "lefthook install",
     "fix:md": "prettier --write '**/*.md'",
     "fix:md:file": "prettier --write",
@@ -25,10 +25,10 @@
     "hooks:pre-commit": "lefthook run pre-commit",
     "hooks:pre-commit:all": "lefthook run pre-commit --all-files",
     "test": "emacs -Q --batch -l eglot-python-preset.el -l test/test.el -f ert-run-tests-batch-and-exit",
-    "test:all": "bun run test && bun run test:live",
+    "test:all": "pnpm run test && pnpm run test:live",
     "test:live": "emacs -Q --batch -l eglot-python-preset.el -l test/test.el -f my-test-run-live-tests-parallel",
     "test:live:sequential": "emacs -Q --batch -l eglot-python-preset.el -l test/test.el --eval \"(setq my-test-run-live-tests t)\" -f ert-run-tests-batch-and-exit",
-    "up": "mise use -g bun@latest && mise install && bun install && uv sync"
+    "up": "mise use -g pnpm@latest && mise install && pnpm install && uv sync"
   },
   "dependencies": {},
   "devDependencies": {

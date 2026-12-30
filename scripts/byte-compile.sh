@@ -55,8 +55,7 @@ fi
 non_compiling_lines=$(echo "$output" | grep -v "^Compiling \|^Package '.*' deleted\.\|^Setting '" || true)
 
 if [[ -n "$non_compiling_lines" ]]; then
-    # bun has a bug where given exit code 2 it passes instead of failing
-    exit 3
+    exit 1
 fi
 
 exit 0
