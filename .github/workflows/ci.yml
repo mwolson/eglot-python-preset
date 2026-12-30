@@ -77,21 +77,21 @@ jobs:
         uses: actions/cache@v4
         with:
           path: ~/.local/share/mise/installs
-          key: mise-${{ runner.arch }}-bun-python-uv-ruff
+          key: mise-${{ runner.arch }}-pnpm-python-uv-ruff
       - name: Install mise and tools
         env:
           GITHUB_TOKEN: ""
         run: |
           curl https://mise.run | sh
-          mise use -g bun@latest python@3.10 uv@latest ruff@latest
+          mise use -g pnpm@latest python@3.10 uv@latest ruff@latest
           mise install
           echo "$HOME/.local/share/mise/shims" >> "$GITHUB_PATH"
-      - name: Cache bun dependencies
+      - name: Cache pnpm store
         uses: actions/cache@v4
         with:
-          path: ~/.bun/install/cache
-          key: bun-${{ runner.arch }}-${{ hashFiles('bun.lock') }}
-          restore-keys: bun-${{ runner.arch }}-
+          path: ~/.local/share/pnpm/store
+          key: pnpm-${{ runner.arch }}-${{ hashFiles('pnpm-lock.yaml') }}
+          restore-keys: pnpm-${{ runner.arch }}-
       - name: Cache uv packages
         uses: actions/cache@v4
         with:
@@ -104,10 +104,10 @@ jobs:
           uv tool install rassumfrassum
           uv tool install ty
       - name: Install project dependencies
-        run: bun install
+        run: pnpm install --frozen-lockfile
       - name: Check
-        run: bun run check
+        run: pnpm run check
       - name: Test
         run: |
           export LIVE_TEST_JOBS=$(nproc)
-          bun run test:all
+          pnpm run test:all

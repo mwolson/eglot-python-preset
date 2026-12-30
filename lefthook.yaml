@@ -1,6 +1,7 @@
 .common-excludes: &common_excludes
   - "/test"
   - "**/node_modules"
+  - "pnpm-lock.yaml"
 
 pre-commit:
   parallel: true
@@ -10,16 +11,16 @@ pre-commit:
       priority: 2
       glob: "eglot-python-preset.el"
       exclude: *common_excludes
-      run: mise x -- bun run check
+      run: mise x -- pnpm run check
     md-format:
       priority: 1
       glob: "*.md"
       exclude: *common_excludes
-      run: mise x -- bun run fix:md:file {staged_files}
+      run: mise x -- pnpm run fix:md:file {staged_files}
       stage_fixed: true
     yaml-format:
       priority: 1
       glob: "*.yaml"
       exclude: *common_excludes
-      run: mise x -- bun run fix:yaml:file {staged_files}
+      run: mise x -- pnpm run fix:yaml:file {staged_files}
       stage_fixed: true
