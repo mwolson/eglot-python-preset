@@ -2,7 +2,7 @@
 
 ;; Copyright (C) 2025-2026 Michael Olson <mwolson@gnu.org>
 
-;; Version: 1.2.2
+;; Version: 1.3.0
 ;; Author: Michael Olson <mwolson@gnu.org>
 ;; Maintainer: Michael Olson <mwolson@gnu.org>
 ;; URL: https://github.com/mwolson/eglot-python-preset
